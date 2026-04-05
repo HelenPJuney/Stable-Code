@@ -1,18 +1,43 @@
-"""
-receiver.py
-
-Fixed room approach:
-  - Receiver (Helen) always joins a fixed room: "helen-room"
-  - Callers also join "helen-room" directly
-  - Backend tracks caller queue: if Helen is busy, new callers get a TTS wait message
-  - Queue endpoint returns position + estimated wait time
-
-Endpoints:
-  GET  /livekit/receiver-token          — token for Helen (fixed room)
-  GET  /livekit/caller-token            — token for caller (fixed room, queued)
-  GET  /livekit/queue-info              — current queue state
-  POST /tts/speak                       — Piper TTS WAV response
-"""
+# [ START: CALLER OR AGENT INTERACTION ]
+#       |
+#       |--- (A) GET  /livekit/caller-token (New Caller)
+#       |--- (B) POST /livekit/agent-status (Update Helen)
+#       |--- (C) POST /livekit/accept-call   (Helen Picks)
+#       |--- (D) POST /tts/speak             (Audio Gen)
+#       v
+# +------------------------------------------+
+# | CALLER ENTRY: caller_token()             |
+# | * Generate room/session IDs              |
+# | * Check agent_status (ringing vs queued) |
+# +------------------------------------------+
+#       |
+#       |----> [ State: ringing ]           |----> [ State: queued ]
+#       |      _ringing_loop()              |      _countdown_loop()
+#       |      * Wait 30s for accept        |      * Send wait time via TTS
+#       v                                   v
+# +------------------------------------------+
+# | AGENT ACTIONS                            |
+# | * update_agent_status(): Set availability|
+# | * decline_call(): Move caller to queue   |
+# | * accept_call(): Join caller's room      |
+# +------------------------------------------+
+#       |
+#       |----> [ Accept Call Logic ]
+#       |      * Cancel countdown task
+#       |      * Remove participant "piper-tts"
+#       |      * Issue agent token for room
+#       v
+# +------------------------------------------+
+# | TTS SUBSYSTEM                            |
+# | * tts_speak(): Handle /tts/speak POST    |
+# | * _run_piper(): Execute external engine   |
+# | * _raw_pcm_to_wav(): Format audio header |
+# +------------------------------------------+
+#       |
+#       |----> _send_tts_data_message()
+#       |      * Reliable Data Channel JSON
+#       v
+# [ END: AUDIO PLAYED IN CALLER UI ]
 
 import asyncio
 import logging
@@ -63,6 +88,7 @@ class AgentStatusRequest(BaseModel):
 
 @receiver_router.post("/livekit/agent-status")
 async def update_agent_status(req: AgentStatusRequest):
+    logger.debug("Executing update_agent_status")
     global _agent_status, _custom_wait_message
     if req.status in ["offline", "available", "busy"]:
         _agent_status = req.status
@@ -78,14 +104,17 @@ async def update_agent_status(req: AgentStatusRequest):
 
 async def _play_immediate_custom_announcement(room_name: str, session_id: str, message: str):
     """Fires off Piper TTS instantly using reliable data channel so receiver doesn't have to wait"""
+    logger.debug("Executing _play_immediate_custom_announcement")
     await _send_tts_data_message(room_name, session_id, message)
 
 @receiver_router.get("/livekit/agent-status")
 async def get_agent_status():
+    logger.debug("Executing get_agent_status")
     return {"status": _agent_status, "custom_message": _custom_wait_message}
 
 @receiver_router.post("/livekit/decline-call/{session_id}")
 async def decline_call(session_id: str):
+    logger.debug("Executing decline_call")
     global _caller_queue
     for e in _caller_queue:
         if e["session_id"] == session_id and e.get("state") == "ringing":
@@ -109,6 +138,7 @@ async def receiver_token(
     name: str = Query("Helen"),
 ):
     """Token for the receiver (Helen). Always joins HELEN_ROOM."""
+    logger.debug("Executing receiver_token")
     try:
         token = generate_token(
             room_name    = HELEN_ROOM,
@@ -146,6 +176,7 @@ async def caller_token(
     Returns queue position and estimated wait time.
     Optionally accepts department + urgency from IVR routing.
     """
+    logger.debug("Executing caller_token")
     session_id = str(uuid.uuid4())
     room_id = f"call-{int(time.time())}-{uuid.uuid4().hex[:8]}"
     identity   = f"{caller_id}-{uuid.uuid4().hex[:6]}"
@@ -204,6 +235,7 @@ async def caller_token(
 
 
 async def _ringing_loop(session_id: str, room_name: str, caller_id: str):
+    logger.debug("Executing _ringing_loop")
     for _ in range(30):
         await asyncio.sleep(1)
         still_ringing = any(e["session_id"] == session_id and e.get("state") == "ringing" for e in _caller_queue)
@@ -225,11 +257,13 @@ async def _countdown_loop(session_id: str, room_name: str, initial_wait: int):
     telling the waiting caller their remaining wait time.
     """
     # Wait a moment for the client to actually join the room and mount listeners
+    logger.debug("Executing _countdown_loop")
     await asyncio.sleep(2.5)
 
     model_path = _VOICE_MODELS.get("en_US-ryan-high", _PIPER_MODEL)
 
     def get_position_and_wait():
+        logger.debug("Executing get_position_and_wait")
         queued = [x for x in _caller_queue if x.get("state") == "queued"]
         for i, q in enumerate(queued):
             if q["session_id"] == session_id:
@@ -274,6 +308,7 @@ async def _send_tts_data_message(room_name: str, session_id: str, message: str):
     The frontend CallInterface listens for 'dataReceived', fetches /tts/speak, and plays the audio.
     This bypasses Python SDK WebRTC ICE/SDP entirely — no room.connect() needed.
     """
+    logger.debug("Executing _send_tts_data_message")
     try:
         from livekit.api import LiveKitAPI, SendDataRequest, CreateRoomRequest
         import json
@@ -284,15 +319,14 @@ async def _send_tts_data_message(room_name: str, session_id: str, message: str):
 
         payload = json.dumps({"action": "play_tts", "text": message}).encode("utf-8")
 
-        api = LiveKitAPI(lk_url, api_key, api_secret)
         req = SendDataRequest(
             room=room_name,
             data=payload,
             kind=1,   # 1 = RELIABLE
             topic="tts",
         )
-        await api.room.send_data(req)
-        await api.aclose()
+        async with LiveKitAPI(lk_url, api_key, api_secret) as api:
+            await api.room.send_data(req)
         logger.info("TTS data sent to room %s: %s", room_name, message[:60])
     except Exception as e:
         logger.warning("_send_tts_data_message failed: %s", e)
@@ -301,6 +335,7 @@ async def _send_tts_data_message(room_name: str, session_id: str, message: str):
 @receiver_router.delete("/livekit/caller-queue/{session_id}")
 async def remove_from_queue(session_id: str):
     """Remove caller from queue when they disconnect — cancels their countdown."""
+    logger.debug("Executing remove_from_queue")
     global _caller_queue
     before = len(_caller_queue)
     new_queue = deque()
@@ -318,6 +353,7 @@ async def remove_from_queue(session_id: str):
 @receiver_router.get("/livekit/queue-info")
 async def queue_info():
     """Current queue depth and wait times."""
+    logger.debug("Executing queue_info")
     queued = [e for e in _caller_queue if e.get("state") == "queued"]
     ringing = [e for e in _caller_queue if e.get("state") == "ringing"]
 
@@ -366,6 +402,7 @@ async def accept_call(
     3. Issues agent a token for the caller's unique room
     4. Kicks TTS from room if playing
     """
+    logger.debug("Executing accept_call")
     global _caller_queue
     target_entry = None
     new_queue = deque()
@@ -439,6 +476,7 @@ async def join_room(
     identity: str = Query("helen-receiver"),
     name: str = Query("Helen"),
 ):
+    logger.debug("Executing join_room")
     try:
         token = generate_token(
             room_name    = room,
@@ -465,6 +503,7 @@ class TtsSpeakRequest(BaseModel):
 
 @tts_router.post("/speak")
 async def tts_speak(body: TtsSpeakRequest):
+    logger.debug("Executing tts_speak")
     text = body.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="text is required")
@@ -495,6 +534,7 @@ async def tts_speak(body: TtsSpeakRequest):
 
 
 async def _run_piper(text: str, model_path: str) -> Optional[bytes]:
+    logger.debug("Executing _run_piper")
     exe   = Path(_PIPER_EXE)
     model = Path(model_path)
 
@@ -535,6 +575,7 @@ async def _run_piper(text: str, model_path: str) -> Optional[bytes]:
 
 
 def _raw_pcm_to_wav(pcm_bytes: bytes, sample_rate: int = 22050) -> bytes:
+    logger.debug("Executing _raw_pcm_to_wav")
     import wave, io
     buf = io.BytesIO()
     with wave.open(buf, 'wb') as wf:

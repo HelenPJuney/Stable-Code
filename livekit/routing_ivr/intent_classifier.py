@@ -1,11 +1,41 @@
-"""
-intent_classifier.py — Gemini-powered intent + sentiment classifier.
-
-Sends the caller's transcript to Google Gemini API and gets back:
-  DEPARTMENT_NAME|URGENCY_SCORE (1-5)
-
-If Gemini fails or is slow, falls back to "Support Department|3".
-"""
+# [ START: CALL TRANSCRIPT ]
+#       |
+#       v
+# +------------------------------------------+
+# | classify_intent(transcript)              |
+# | * Entry point for AI classification      |
+# +------------------------------------------+
+#       |
+#       |----> _get_client()
+#       |      * Lazy-init Gemini Client
+#       |      * Check API Key & Installation
+#       |
+#       | (If Client Fails)
+#       |----> [ RETURN Fallback ]
+#       |      * ("Support Department", 3)
+#       |
+#       | (If Client Ready)
+#       v
+# +------------------------------------------+
+# | Gemini AI processing                     |
+# | * Apply SYSTEM_PROMPT instructions       |
+# | * Request: "DEPARTMENT|URGENCY"          |
+# +------------------------------------------+
+#       |
+#       |----> [ Regex Parsing ]
+#       |      * Extract Dept and Score
+#       |
+#       |----> [ Validation / Fuzzy Match ]
+#       |      * Check against VALID_DEPARTMENTS
+#       |      * Handle minor string mismatches
+#       v
+# +------------------------------------------+
+# | Final Output                             |
+# | * Return (Validated Dept, Urgency)       |
+# +------------------------------------------+
+#       |
+#       v
+# [ END: ROUTING DECISION MADE ]
 
 import logging
 import os
@@ -20,6 +50,7 @@ _client = None
 
 def _get_client():
     """Lazy-init the Gemini client."""
+    logger.debug("Executing _get_client")
     global _client
     if _client is None:
         try:
@@ -68,6 +99,7 @@ async def classify_intent(transcript: str) -> Tuple[str, int]:
     Returns (department_name, urgency_score).
     Falls back to ("Support Department", 3) on any failure.
     """
+    logger.debug("Executing classify_intent")
     fallback = ("Support Department", 3)
 
     client = _get_client()

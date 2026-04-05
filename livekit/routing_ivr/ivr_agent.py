@@ -1,19 +1,35 @@
-"""
-ivr_agent.py — The core IVR agent that handles the full call routing flow.
-
-Flow:
-  1. Caller connects → play pre-cached greeting TTS
-  2. Listen via faster-whisper (tiny.en, int8, CPU)
-  3. Detect 5s silence → play "That's it sir?"
-  4. User confirms "yes" → capture final transcript
-  5. Send transcript to Gemini → get department + urgency
-  6. Play "I am routing your call to [Department]"
-  7. Route caller into the correct department queue
-
-This module exposes a FastAPI router with:
-  POST /ivr/process — processes a caller's audio session
-  GET  /ivr/status  — health check
-"""
+# [ START: CALLER SPEAKS ]
+#       |
+#       v
+# +------------------------------------------+
+# | ivr_router -> /greeting (GET)            |
+# | * Return pre-cached greeting WAV         |
+# +------------------------------------------+
+#       |
+#       | (Caller provides issue)
+#       v
+# +------------------------------------------+
+# | ivr_router -> /process (POST)            |
+# | * Main brain of the IVR session          |
+# +------------------------------------------+
+#       |
+#       |----> classify_intent(transcript)
+#       |      * Determine Dept and Urgency
+#       |
+#       |----> synthesize(routing_msg)
+#       |      * Prepare TTS "Routing to..."
+#       v
+# +------------------------------------------+
+# | ivr_router -> /routing-audio (GET)       |
+# | * Fetch specific department WAV          |
+# +------------------------------------------+
+#       |
+#       |----> [ Helper Methods ]
+#       |      * _get_whisper_model() (STT)
+#       |      * /transcribe (Audio -> Text)
+#       |      * /status (Health check)
+#       v
+# [ END: CALL ROUTED TO QUEUE ]
 
 import asyncio
 import logging
@@ -81,6 +97,7 @@ async def ivr_process(req: IvrProcessRequest):
       2. Returns the department + urgency for routing
       3. The frontend/backend then routes the caller to the right queue
     """
+    logger.debug("Executing ivr_process")
     transcript = req.transcript.strip()
     if not transcript:
         raise HTTPException(status_code=400, detail="Empty transcript")
@@ -118,6 +135,7 @@ async def ivr_greeting():
     Returns the pre-synthesized greeting WAV.
     This is called once when the caller connects — instant playback, 0 CPU.
     """
+    logger.debug("Executing ivr_greeting")
     wav = await synthesize(GREETING_PHRASE)
     if wav is None:
         raise HTTPException(status_code=503, detail="TTS engine unavailable")
@@ -129,6 +147,7 @@ async def ivr_greeting():
 @ivr_router.get("/confirmation-prompt")
 async def ivr_confirmation():
     """Returns the pre-cached 'That's it sir?' WAV."""
+    logger.debug("Executing ivr_confirmation")
     wav = await synthesize(CONFIRMATION_PHRASE)
     if wav is None:
         raise HTTPException(status_code=503, detail="TTS engine unavailable")
@@ -144,6 +163,7 @@ async def ivr_routing_audio(department: str):
     E.g. "I am routing your call to the Tech Department."
     """
     # Validate department
+    logger.debug("Executing ivr_routing_audio")
     dept_clean = department.replace("-", " ").title()
     if dept_clean not in VALID_DEPARTMENTS:
         # Fuzzy match
@@ -174,6 +194,7 @@ _whisper_model = None
 
 def _get_whisper_model():
     """Lazy-load faster-whisper model (tiny.en, int8, CPU)."""
+    logger.debug("Executing _get_whisper_model")
     global _whisper_model
     if _whisper_model is None:
         try:
@@ -204,6 +225,7 @@ async def ivr_transcribe():
     Receives raw audio (WAV/WebM) from the frontend, transcribes via faster-whisper.
     Returns the transcript text.
     """
+    logger.debug("Executing ivr_transcribe")
     from fastapi import Request
     from starlette.requests import Request as StarletteRequest
     import tempfile
@@ -221,6 +243,7 @@ async def ivr_transcribe():
 @ivr_router.get("/status")
 async def ivr_status():
     """IVR system health check."""
+    logger.debug("Executing ivr_status")
     from .config import GEMINI_API_KEY
     return {
         "status": "ok",
@@ -234,4 +257,5 @@ async def ivr_status():
 @ivr_router.get("/departments")
 async def list_departments():
     """Returns available departments for routing."""
+    logger.debug("Executing list_departments")
     return {"departments": VALID_DEPARTMENTS}

@@ -9,6 +9,14 @@ Run:
 
 import os
 import sys
+
+# Fix Windows console encoding for Unicode characters (checkmarks etc)
+if sys.stdout and hasattr(sys.stdout, 'reconfigure'):
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -40,6 +48,11 @@ from livekit.offline import offline_handler
 from livekit.integration import integration_router, integration_service
 from livekit.ai_assist import ai_assist_router
 from livekit.receiver import receiver_router, tts_router
+
+# ── Call Center v3.0 ──────────────────────────────────────────────────────────
+from livekit.callcenter.api import cc_router
+from livekit.callcenter import db as callcenter_db
+from livekit.callcenter.outbound_engine import start_outbound_monitor, stop_outbound_monitor
 
 # ── IVR Routing Module ────────────────────────────────────────────────────────
 try:
@@ -90,9 +103,19 @@ async def app_lifespan(app: FastAPI):
         except Exception as exc:
             print(f"  IVR TTS pre-warm failed: {exc}")
 
+    # ── Call Center DB + Outbound monitor ────────────────────────────────────
+    try:
+        await callcenter_db.init_db()
+        await start_outbound_monitor()
+        print("✓ Call Center DB initialized + Outbound monitor started")
+    except Exception as exc:
+        print(f"  Call Center DB init failed: {exc}")
+
     yield  # ── application runs ──────────────────────────────────────────────
 
     # ── Shutdown ─────────────────────────────────────────────────────────────
+    await stop_outbound_monitor()
+    await callcenter_db.close_db()
     await integration_service.stop()
     await scheduling_service.stop()
     await producer.stop()
@@ -125,6 +148,7 @@ app.include_router(integration_router, prefix="/integration") # Feature 1: Exter
 app.include_router(ai_assist_router)     # Feature 2: AI Auto-join
 app.include_router(receiver_router)      # Receiver (Helen) token endpoints
 app.include_router(tts_router)           # /tts/speak — Piper TTS injection
+app.include_router(cc_router)            # /cc/* — New call center v3.0 endpoints
 if _IVR_AVAILABLE and ivr_router:
     app.include_router(ivr_router)       # /ivr/* — Intelligent IVR routing
     print("✓ IVR routing module enabled — /ivr/process is live")

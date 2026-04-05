@@ -4,6 +4,9 @@ All values are loaded from environment variables with sane defaults
 optimized for potato-PC operation.
 """
 
+import logging
+logger = logging.getLogger(__name__)
+
 import os
 from pathlib import Path
 

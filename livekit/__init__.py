@@ -1,3 +1,6 @@
+import logging
+logger = logging.getLogger(__name__)
+
 
 # ── Namespace package merge ────────────────────────────────────────────────────
 # The installed livekit SDK (livekit-api, livekit-rtc) is a namespace package
@@ -8,6 +11,7 @@ import sys as _sys
 from pathlib import Path as _Path
 
 def _extend_livekit_path():
+    logger.debug("Executing _extend_livekit_path")
     _here = _Path(__file__).parent
     for _p in _sys.path:
         _candidate = _Path(_p) / "livekit"
@@ -52,6 +56,7 @@ __all__ = [
 
 def _attach_event_hooks() -> None:
   
+    logger.debug("Executing _attach_event_hooks")
     try:
         from .websocket import event_hub
         from .kafka import worker_service as _ws_mod

@@ -1,7 +1,29 @@
-"""
-Proxy package: makes 'backend.core', 'backend.services', 'backend.webrtc'
-resolve to the real Voice Ai Core Backend project.
-"""
+# [ START: MODULE INITIALIZATION ]
+#       |
+#       v
+# +------------------------------------------+
+# | Integrity Check                          |
+# | * Is 'backend' already in sys.modules?   |
+# | * Does it match the target path?         |
+# +------------------------------------------+
+#       |
+#       | (If Load Needed)
+#       |----> _load_real()
+#       |      * Create ModuleSpec from path
+#       |      * Configure 'backend' namespace
+#       |      * Alias folder to 'backend'
+#       |      * Exec module into sys.modules
+#       v
+# +------------------------------------------+
+# | Result                                   |
+# | * 'import backend' now points to custom  |
+# |    deep directory path.                  |
+# +------------------------------------------+
+#       |
+#       v
+# [ END: MODULE READY ]
+
+
 import sys
 import os
 

@@ -1,9 +1,39 @@
-"""
-tts_engine.py — Piper TTS wrapper with pre-synthesis caching.
-
-On startup, pre-renders fixed phrases (greeting, confirmation, fallback routing)
-to .wav files so they play instantly with ZERO CPU overhead during a call.
-"""
+# [ START: SYNTHESIS REQUEST ]
+#       |
+#       v
+# +------------------------------------------+
+# | synthesize(text)                         |
+# | * Generate MD5 _cache_key()              |
+# +------------------------------------------+
+#       |
+#       |----> [ Check In-Memory Cache ]
+#       |      * Return bytes if found
+#       |
+#       |----> [ Check Disk Cache (.wav) ]
+#       |      * Read file & update memory
+#       |
+#       | (If Cache Miss)
+#       v
+# +------------------------------------------+
+# | Execute Piper TTS Process                |
+# | * create_subprocess_exec()               |
+# | * Input text -> Output Raw PCM           |
+# +------------------------------------------+
+#       |
+#       |----> _raw_pcm_to_wav()
+#       |      * Convert to 22050Hz Mono WAV
+#       |
+#       |----> [ Update Caches ]
+#       |      * Write to Disk & Memory
+#       v
+# +------------------------------------------+
+# | pre_warm()                               |
+# | * Synthesize fixed phrases on startup    |
+# | * (Greeting, Confirmation, Fallback)     |
+# +------------------------------------------+
+#       |
+#       v
+# [ END: READY FOR AUDIO PLAYBACK ]
 
 import asyncio
 import hashlib
@@ -25,10 +55,12 @@ _wav_cache: Dict[str, bytes] = {}
 
 
 def _cache_key(text: str) -> str:
+    logger.debug("Executing _cache_key")
     return hashlib.md5(text.encode()).hexdigest()
 
 
 def _raw_pcm_to_wav(pcm: bytes, rate: int = 22050) -> bytes:
+    logger.debug("Executing _raw_pcm_to_wav")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
@@ -43,6 +75,7 @@ async def synthesize(text: str, model_path: str = PIPER_MODEL) -> Optional[bytes
     Run Piper TTS. Returns WAV bytes or None on failure.
     Uses cache to avoid re-synthesis of identical phrases.
     """
+    logger.debug("Executing synthesize")
     key = _cache_key(text)
 
     # Check in-memory cache
@@ -105,6 +138,7 @@ async def pre_warm():
     Pre-synthesize all fixed phrases on startup.
     These WAVs are saved to disk + memory — 0 CPU cost during calls.
     """
+    logger.debug("Executing pre_warm")
     phrases = [
         GREETING_PHRASE,
         CONFIRMATION_PHRASE,
